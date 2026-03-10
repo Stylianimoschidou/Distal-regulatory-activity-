@@ -1,0 +1,181 @@
+Distal regulatory activity
+
+
+Task 1: Create a folder regulatory_elements inside epigenomics_uvic. This will be the folder where you store all your subsequent results.
+cd ~/epigenomics_uvic
+mkdir regulatory_elements
+
+Task 2: Distal regulatory regions are usually found to be flanked by both H3K27ac and H3K4me1. From your starting catalogue of open regions in each tissue, select those that overlap peaks of H3K27ac AND H3K4me1 in the corresponding tissue. You will get a list of candidate distal regulatory elements for each tissue. How many are they?
+
+#For this task I filtered out ATAC peaks inside gene bodies, then kept only the ones that overlapped both H3K27ac and H3K4me1 in each tissue. That gave me the set of likely distal enhancers. In total, I found 1855 in stomach and 14,160 in sigmoid colon.
+
+#1) Save the files
+#Sigmoid
+bedtools intersect -v \
+  -a data/bed.files/ENCFF287UHP.bed \
+  -b annotation/gencode.v24.protein.coding.gene.body.bed \
+  > data/bed.files/ENCFF287UHP.distal.bed
+
+#Stomach
+bedtools intersect -v \
+  -a data/bed.files/ENCFF762IFP.bed \
+  -b annotation/gencode.v24.protein.coding.gene.body.bed \
+  > data/bed.files/ENCFF762IFP.distal.bed
+
+
+
+#2) Make the methylation files 
+../bin/download.metadata.sh "https://www.encodeproject.org/metadata/?replicates.library.biosample.donor.uuid=d370683e-81e7-473f-8475-7716d027849b&status=released&status=submitted&status=in+progress&assay_title=Histone+ChIP-seq&target.label=H3K4me1&target.label=H3K27ac&biosample_ontology.term_name=sigmoid+colon&biosample_ontology.term_name=stomach&type=Experiment"
+
+
+#File IDs
+#H3k27ac
+grep -F H3K27ac metadata.tsv | grep -E "narrowPeak" | awk '{print $1}'
+
+#H3K4me1
+grep -F H3K4me1 metadata.tsv | grep -E "narrowPeak" | awk '{print $1}'
+
+#######
+sigmoid:
+H3K27ac --> ENCFF843KKF
+
+H3K4me1 --> ENCFF442KWF
+
+Stomach
+H3K27ac --> ENCFF696GSW
+H3K4me1 --> ENCFF567SLZ
+######
+
+#Download the peak files
+
+#Sigmoid: H3K27ac
+wget -P ChIP-seq/data/bed.files \
+"https://www.encodeproject.org/files/ENCFF843KKF/@@download/ENCFF843KKF.bed.gz"
+
+#Sigmoid: H3K4me1
+wget -P ChIP-seq/data/bed.files \
+"https://www.encodeproject.org/files/ENCFF442KWF/@@download/ENCFF442KWF.bed.gz"
+
+#Stomach: H3K27ac
+wget -P ChIP-seq/data/bigBed.files \
+"https://www.encodeproject.org/files/ENCFF696GSW/@@download/ENCFF696GSW.bigBed"
+
+#Stomach: H3K4me1
+wget -P ChIP-seq/data/bed.files \
+"https://www.encodeproject.org/files/ENCFF567SLZ/@@download/ENCFF567SLZ.bed.gz"
+
+#Unzip
+gunzip ChIP-seq/data/bed.files/ENCFF843KKF.bed.gz
+gunzip ChIP-seq/data/bed.files/ENCFF442KWF.bed.gz
+gunzip ChIP-seq/data/bed.files/ENCFF567SLZ.bed.gz
+
+#Convert the bigbed
+
+bigBedToBed ChIP-seq/data/bigBed.files/ENCFF696GSW.bigBed \
+            ChIP-seq/data/bed.files/ENCFF696GSW.bed
+
+#Loop 
+for tissue in stomach sigmoid_colon; do
+
+  if [ "$tissue" = "stomach" ]; then
+    H3K27ac=ENCFF696GSW.bed
+    H3K4me1=ENCFF567SLZ.bed
+  else
+    H3K27ac=ENCFF843KKF.bed
+    H3K4me1=ENCFF442KWF.bed
+  fi
+
+  bedtools intersect \
+    -a ../ATAC-seq/analyses/peaks.analysis/outside_gene_bodies/${tissue}.outside_genes.bed \
+    -b ChIP-seq/data/bed.files/$H3K27ac -u | \
+  bedtools intersect \
+    -a - \
+    -b ChIP-seq/data/bed.files/$H3K4me1 -u \
+    > ${tissue}.candidate.distal.regulatory.bed
+
+  wc -l ${tissue}.candidate.distal.regulatory.bed
+
+done
+
+
+#1855 stomach.candidate.distal.regulatory.bed
+#14160 sigmoid_colon.candidate.distal.regulatory.bed
+
+
+
+Task 3: Focus on regulatory elements that are located on chromosome 1 (hint: to parse a file based on the value of a specific column, have a look at what we did here), and generate a file regulatory.elements.starts.tsv that contains the name of the regulatory region (i.e. the name of the original ATAC-seq peak) and the start (5') coordinate of the region.
+
+awk 'BEGIN{FS=OFS="\t"} $1=="chr1" {print $4, $2}' \
+  stomach.candidate.distal.regulatory.bed \
+  > regulatory.elements.starts.tsv
+
+
+
+Task 4: Focus on protein-coding genes located on chromosome 1. From the BED file of gene body coordinates that you generated here, prepare a tab-separated file called gene.starts.tsv which will store the name of the gene in the first column, and the start coordinate of the gene on the second column (REMEMBER: for genes located on the minus strand, the start coordinate will be at the 3'). Use the command below as a starting point: awk 'BEGIN{FS=OFS="\t"}{if ($6=="+"){start=$2} else {start=$3}; print $4, start}'
+
+awk 'BEGIN{FS=OFS="\t"}
+     $1=="chr1" {
+       if ($6=="+") {start=$2} else {start=$3}
+       print $4, start
+     }' \
+  ../annotation/gencode.v24.protein.coding.gene.body.bed \
+  > gene.starts.tsv
+
+
+
+Task 5: Download or copy this python script inside the epigenomics_uvic/bin folder. Have a look at the help page of this script to understand how it works. This script takes as input two distinct arguments: 1) --input corresponds to the file gene.starts.tsv (i.e. the file you generated in Task #4); 2) --start corresponds to the 5' coordinate of a regulatory element. Complete the python script so that for a given coordinate --start the script returns the closest gene, the start of the gene and the distance of the regulatory element.
+
+#!/usr/bin/env python
+
+#************
+# LIBRARIES *
+#************
+
+import sys
+from optparse import OptionParser
+
+#*****************
+# OPTION PARSING *
+#*****************
+
+parser = OptionParser()
+parser.add_option("-i", "--input", dest="input")
+parser.add_option("-s", "--start", dest="start")
+options, args = parser.parse_args()
+
+open_input = open(options.input)
+enhancer_start = int(options.start)
+
+#********
+# BEGIN *
+#********
+
+x = 1000000              # set maximum distance to 1 Mb
+selectedGene = ""        # initialize the gene as empty
+selectedGeneStart = 0    # initialize the start coordinate of the gene as empty
+
+for line in open_input.readlines():  # for each line in the input file
+    gene, y = line.strip().split('\t')  # split the line into two columns based on a tab
+
+    position = int(y)                       # convert start coordinate to integer
+    distance = abs(position - enhancer_start)  # compute absolute distance
+
+    if distance < x:              # if this distance is lower than current x
+        x = distance              # update x
+        selectedGene = gene       # save gene name
+        selectedGeneStart = position  # save gene start coordinate
+
+print "\t".join([selectedGene, str(selectedGeneStart), str(x)])
+
+
+
+Task 6. For each regulatory element contained in the file regulatory.elements.starts.tsv, retrieve the closest gene and the distance to the closest gene using the python script you created above.
+cat regulatory.elements.starts.tsv | while read element start; do
+    python ../bin/get.distance.py --input gene.starts.tsv --start $start | \
+    awk -v e=$element '{print e, $0}'
+done > regulatoryElements.genes.distances.tsv
+
+
+
+Task 7:
+Rscript -e 'd<-read.table("regulatoryElements.genes.distances.tsv", header=FALSE); x<-d[,4]; cat("mean", mean(x), "\n"); cat("median", median(x), "\n")'
